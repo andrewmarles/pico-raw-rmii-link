@@ -49,13 +49,48 @@ static inline pio_sm_config rmii_ethernet_phy_rx_data_program_get_default_config
     sm_config_set_wrap(&c, offset + rmii_ethernet_phy_rx_data_wrap_target, offset + rmii_ethernet_phy_rx_data_wrap);
     return c;
 }
+#endif
+
+// ---------------------------- //
+// rmii_ethernet_phy_rx_data_os //
+// ---------------------------- //
+
+#define rmii_ethernet_phy_rx_data_os_wrap_target 0
+#define rmii_ethernet_phy_rx_data_os_wrap 4
+#define rmii_ethernet_phy_rx_data_os_pio_version 1
+
+static const uint16_t rmii_ethernet_phy_rx_data_os_program_instructions[] = {
+            //     .wrap_target
+    0x20a2, //  0: wait   1 pin, 2
+    0x20a1, //  1: wait   1 pin, 1
+    0x4002, //  2: in     pins, 2
+    0x00c2, //  3: jmp    pin, 2
+    0xc000, //  4: irq    nowait 0
+            //     .wrap
+};
+
+#if !PICO_NO_HARDWARE
+static const struct pio_program rmii_ethernet_phy_rx_data_os_program = {
+    .instructions = rmii_ethernet_phy_rx_data_os_program_instructions,
+    .length = 5,
+    .origin = -1,
+    .pio_version = rmii_ethernet_phy_rx_data_os_pio_version,
+#if PICO_PIO_VERSION > 0
+    .used_gpio_ranges = 0x0
+#endif
+};
+
+static inline pio_sm_config rmii_ethernet_phy_rx_data_os_program_get_default_config(uint offset) {
+    pio_sm_config c = pio_get_default_sm_config();
+    sm_config_set_wrap(&c, offset + rmii_ethernet_phy_rx_data_os_wrap_target, offset + rmii_ethernet_phy_rx_data_os_wrap);
+    return c;
+}
 
 static inline void rmii_ethernet_phy_rx_init(PIO pio, uint sm, uint offset, uint pin, float div) {
     // Make RX[1:0], CRS_DV inputs
     pio_sm_set_consecutive_pindirs(pio, sm, pin, 3, false);
-    // Make RMII clock an input
-    pio_sm_set_consecutive_pindirs(pio, sm, PICO_RMII_ETHERNET_RETCLK_PIN,
-    				   1, false);
+    // Note: the REF_CLK pin is not touched here. It is either a GPOUT clock
+    // pin or driven by the REF_CLK PIO program, and only TX needs to read it.
     pio_sm_config c = rmii_ethernet_phy_rx_data_program_get_default_config(offset);
     sm_config_set_in_pins(&c, pin);
     // Set jump pin to CR_DV
@@ -71,6 +106,21 @@ static inline void rmii_ethernet_phy_rx_init(PIO pio, uint sm, uint offset, uint
     sm_config_set_clkdiv(&c, div);
     pio_sm_init(pio, sm, offset, &c);
     pio_sm_set_enabled(pio, sm, true);
+}
+// Oversampled variant: same pin setup, runs at the given divider (normally 1).
+// Leaves the SM disabled; the caller enables it once RX DMA is armed.
+static inline void rmii_ethernet_phy_rx_os_init(PIO pio, uint sm, uint offset, uint pin, float div) {
+    pio_sm_set_consecutive_pindirs(pio, sm, pin, 3, false);
+    pio_sm_config c = rmii_ethernet_phy_rx_data_os_program_get_default_config(offset);
+    sm_config_set_in_pins(&c, pin);
+    sm_config_set_jmp_pin(&c, pin + 2);
+    pio_gpio_init(pio, pin);
+    pio_gpio_init(pio, pin + 1);
+    pio_gpio_init(pio, pin + 2);
+    sm_config_set_fifo_join(&c, PIO_FIFO_JOIN_RX);
+    sm_config_set_in_shift(&c, true, true, 8);
+    sm_config_set_clkdiv(&c, div);
+    pio_sm_init(pio, sm, offset, &c);
 }
 
 #endif

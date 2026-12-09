@@ -14,6 +14,7 @@
 
 #include "rmii_ethernet_phy_rx.pio.h"
 #include "rmii_ethernet_phy_tx.pio.h"
+#include "rmii_ethernet_refclk.pio.h"
 
 #ifdef ARDUINO
 #define RMII_ETH_HAS_STDIO 0
@@ -100,6 +101,13 @@ static const uint32_t crc_check_value = 0xdebb20e3;
 // ===== PIO offsets =====
 static uint rx_sm_offset;
 static uint tx_sm_offset;
+static uint refclk_sm_offset;
+
+// Instruction indices in rmii_ethernet_phy_rx_data_os (see rmii_ethernet_phy_rx.pio)
+#define RX_OS_IDX_WAIT_SFD 1
+#define RX_OS_IDX_IN       2
+#define RX_OS_IDX_JMP      3
+static uint16_t rx_os_instr[5];
 
 // ===== Driver state =====
 static rmii_rx_cb_t g_rx_cb = NULL;
@@ -119,6 +127,12 @@ void rmii_get_default_config(rmii_ethernet_config_t *cfg) {
     cfg->vreg_voltage = VREG_VOLTAGE_1_20;
     cfg->init_sys_clock = true;
     cfg->init_stdio = RMII_ETH_HAS_STDIO ? true : false;
+    cfg->refclk_mode = RMII_REFCLK_GPOUT;
+    cfg->sm_refclk = 2;
+    cfg->refclk_phase = 0;
+    cfg->rx_mode = RMII_RX_LEGACY;
+    cfg->rx_sample_delay = 3;
+    cfg->phy_reset_us = 25000;
 }
 
 static void rmii_apply_config(const rmii_ethernet_config_t *cfg) {
@@ -140,9 +154,11 @@ static void make_mac(uint8_t mac[6]) {
 }
 
 static void ring_copy_rx(uint8_t *dst, uint32_t addr, uint32_t len) {
-    for (uint32_t i = 0; i < len; i++) {
-        dst[i] = rx_ring[(addr + i) & RX_BUF_MASK];
-    }
+    addr &= RX_BUF_MASK;
+    uint32_t first = RX_BUF_SIZE - addr;
+    if (first > len) first = len;
+    memcpy(dst, (const uint8_t *)&rx_ring[addr], first);
+    if (len > first) memcpy(dst + first, (const uint8_t *)&rx_ring[0], len - first);
 }
 
 static bool rx_crc_ok(uint32_t addr, uint32_t len_bytes) {
@@ -221,46 +237,72 @@ static void __not_in_flash_func(rmii_eof_isr)(void) {
     rx_curr_pkt_ptr = (rx_curr_pkt_ptr + 1) & RX_NUM_MASK;
 }
 
-// ===== essential PHY clock + reset =====
-// Keep this close to your previously working arch_pico_init()
-static void phy_clock_and_reset_init(void) {
+// ===== system clock, PHY reset assert =====
+static void sys_clock_and_reset_assert(void) {
     if (g_cfg.init_sys_clock) {
         vreg_set_voltage(g_cfg.vreg_voltage);
+        sleep_ms(1);
         set_sys_clock_khz(g_cfg.sys_clock_khz, true);
     }
 
+    // Hold the PHY in reset until REF_CLK is running and stable
     gpio_init(g_cfg.pin_reset);
     gpio_put(g_cfg.pin_reset, 0);
     gpio_set_dir(g_cfg.pin_reset, GPIO_OUT);
+}
 
+// REF_CLK from a clk_gpout pin (original behaviour)
+static bool refclk_gpout_start(void) {
     uint32_t sys_hz = clock_get_hz(clk_sys);
     uint gpio = g_cfg.pin_refclk;
-    uint gpclk = clk_gpout0;
+    uint gpclk;
 
     if      (gpio == 21) gpclk = clk_gpout0;
     else if (gpio == 23) gpclk = clk_gpout1;
     else if (gpio == 24) gpclk = clk_gpout2;
     else if (gpio == 25) gpclk = clk_gpout3;
+#if defined(PICO_RP2350) && PICO_RP2350
+    else if (gpio == 13) gpclk = clk_gpout0;
+    else if (gpio == 15) gpclk = clk_gpout1;
+#endif
+    else return false;
 
     float div = (float)sys_hz / 50000000.0f;
     clock_gpio_init(g_cfg.pin_refclk,
                     CLOCKS_CLK_GPOUT0_CTRL_AUXSRC_VALUE_CLK_SYS,
                     div);
     clocks_hw->clk[gpclk].ctrl |= CLOCKS_CLK_GPOUT0_CTRL_DC50_BITS;
+    return true;
+}
 
-    sleep_ms(1);
-
-#if RMII_ETH_HAS_STDIO
-    if (g_cfg.init_stdio) {
-        stdio_init_all();
-        sleep_ms(10);
-    }
-#endif
-
-    sleep_ms(25);
+static void phy_reset_release(void) {
+    uint32_t hold = g_cfg.phy_reset_us < 100 ? 100 : g_cfg.phy_reset_us;
+    sleep_us(hold);           // REF_CLK stable > 100 us before nRST rises
     gpio_put(g_cfg.pin_reset, 1);
+    sleep_ms(10);             // LAN8720 needs ~2 ms after reset before MDIO / RMII
+}
 
-    sleep_ms(10);
+// Patch the oversampled RX program's delays for N sysclk per RMII clock.
+static bool rx_os_program_prepare(pio_program_t *prog, uint32_t sys_hz) {
+    if (sys_hz % 50000000u) return false;
+    uint32_t n = sys_hz / 50000000u;
+    if (n < 2) return false;
+
+    uint32_t d_in = n / 2 - 1;
+    uint32_t d_jmp = n - 2 - d_in;
+    uint32_t d_sfd = g_cfg.rx_sample_delay;
+    if (d_in > 31 || d_jmp > 31) return false;
+    if (d_sfd > 31) d_sfd = 31;
+
+    memcpy(rx_os_instr, rmii_ethernet_phy_rx_data_os_program_instructions, sizeof(rx_os_instr));
+    // No side-set in this program, so the whole 5-bit field [12:8] is delay
+    rx_os_instr[RX_OS_IDX_WAIT_SFD] = (uint16_t)((rx_os_instr[RX_OS_IDX_WAIT_SFD] & ~0x1F00u) | (d_sfd << 8));
+    rx_os_instr[RX_OS_IDX_IN]       = (uint16_t)((rx_os_instr[RX_OS_IDX_IN]       & ~0x1F00u) | (d_in << 8));
+    rx_os_instr[RX_OS_IDX_JMP]      = (uint16_t)((rx_os_instr[RX_OS_IDX_JMP]      & ~0x1F00u) | (d_jmp << 8));
+
+    *prog = rmii_ethernet_phy_rx_data_os_program;
+    prog->instructions = rx_os_instr;
+    return true;
 }
 
 // ========= public API =========
@@ -271,20 +313,34 @@ void rmii_get_mac(uint8_t mac[6]) { memcpy(mac, g_mac, 6); }
 
 void rmii_get_stats(rmii_stats_t *out) { *out = g_stats; }
 
-void rmii_init_with_config(const rmii_ethernet_config_t *cfg) {
+bool rmii_init_with_config(const rmii_ethernet_config_t *cfg) {
     rmii_apply_config(cfg);
 
     memset(&g_stats, 0, sizeof(g_stats));
     make_mac(g_mac);
 
-    phy_clock_and_reset_init();
+    sys_clock_and_reset_assert();
+
+    uint32_t sys_hz = clock_get_hz(clk_sys);
+    if (g_cfg.refclk_mode == RMII_REFCLK_PIO && sys_hz != 200000000u) {
+        return false;  // the 4-instruction REF_CLK program assumes sysclk = 4 x 50 MHz
+    }
+
+    pio_program_t rx_os_prog;
+    if (g_cfg.rx_mode == RMII_RX_OVERSAMPLED && !rx_os_program_prepare(&rx_os_prog, sys_hz)) {
+        return false;
+    }
 
     // PIO programs
-    rx_sm_offset = pio_add_program(g_cfg.pio, &rmii_ethernet_phy_rx_data_program);
     tx_sm_offset = pio_add_program(g_cfg.pio, &rmii_ethernet_phy_tx_data_program);
+    if (g_cfg.rx_mode == RMII_RX_OVERSAMPLED) {
+        rx_sm_offset = pio_add_program(g_cfg.pio, &rx_os_prog);
+    } else {
+        rx_sm_offset = pio_add_program(g_cfg.pio, &rmii_ethernet_phy_rx_data_program);
+    }
 
-    // Run both SM at 100MHz (2x RMII)
-    float div_100 = (float)clock_get_hz(clk_sys) / 100e6f;
+    // TX state machine at 100 MHz (2x RMII)
+    float div_100 = (float)sys_hz / 100e6f;
 
     rmii_ethernet_phy_tx_init(g_cfg.pio,
                               g_cfg.sm_tx,
@@ -293,11 +349,39 @@ void rmii_init_with_config(const rmii_ethernet_config_t *cfg) {
                               g_cfg.pin_refclk,
                               div_100);
 
-    rmii_ethernet_phy_rx_init(g_cfg.pio,
-                              g_cfg.sm_rx,
-                              rx_sm_offset,
-                              g_cfg.pin_rx_base,
-                              div_100);
+    if (g_cfg.refclk_mode == RMII_REFCLK_PIO) {
+        refclk_sm_offset = pio_add_program(g_cfg.pio, &rmii_ethernet_refclk_program);
+        rmii_ethernet_refclk_init(g_cfg.pio, g_cfg.sm_refclk, refclk_sm_offset,
+                                  g_cfg.pin_refclk, g_cfg.refclk_phase);
+        // Start REF_CLK and TX together so their phase relation is fixed
+        uint32_t mask = (1u << g_cfg.sm_tx) | (1u << g_cfg.sm_refclk);
+        pio_set_sm_mask_enabled(g_cfg.pio, mask, false);
+        pio_restart_sm_mask(g_cfg.pio, mask);
+        pio_enable_sm_mask_in_sync(g_cfg.pio, mask);
+    } else if (!refclk_gpout_start()) {
+        return false;
+    }
+
+#if RMII_ETH_HAS_STDIO
+    if (g_cfg.init_stdio) {
+        stdio_init_all();
+        sleep_ms(10);
+    }
+#endif
+
+    phy_reset_release();
+
+    if (g_cfg.rx_mode == RMII_RX_OVERSAMPLED) {
+        // left disabled until RX DMA is armed below
+        rmii_ethernet_phy_rx_os_init(g_cfg.pio, g_cfg.sm_rx, rx_sm_offset,
+                                     g_cfg.pin_rx_base, 1.0f);
+    } else {
+        rmii_ethernet_phy_rx_init(g_cfg.pio,
+                                  g_cfg.sm_rx,
+                                  rx_sm_offset,
+                                  g_cfg.pin_rx_base,
+                                  div_100);
+    }
 
     // DMA channels
     rx_dma_chan   = dma_claim_unused_channel(true);
@@ -406,9 +490,14 @@ void rmii_init_with_config(const rmii_ethernet_config_t *cfg) {
 
     // Start RX chain (this arms RX DMA)
     dma_channel_start(rx_chain_chan);
+
+    if (g_cfg.rx_mode == RMII_RX_OVERSAMPLED) {
+        pio_sm_set_enabled(g_cfg.pio, g_cfg.sm_rx, true);
+    }
+    return true;
 }
 
-void rmii_init(void) { rmii_init_with_config(NULL); }
+void rmii_init(void) { (void)rmii_init_with_config(NULL); }
 
 bool rmii_send_frame(const uint8_t *frame_no_fcs, uint16_t len_no_fcs) {
     if (!frame_no_fcs || len_no_fcs < 14 || len_no_fcs > RMII_MAX_FRAME_NOFCS) {
@@ -473,16 +562,8 @@ bool rmii_send_frame(const uint8_t *frame_no_fcs, uint16_t len_no_fcs) {
     return true;
 }
 
-void rmii_poll(void) {
-    uint32_t safe_rx_curr = rx_curr_pkt_ptr;
-
-    uint32_t rx_count;
-    if (safe_rx_curr < rx_prev_pkt_ptr) rx_count = (RX_NUM_PTR + safe_rx_curr) - rx_prev_pkt_ptr;
-    else                                rx_count = safe_rx_curr - rx_prev_pkt_ptr;
-
-    static uint8_t frame_buf[RMII_MAX_FRAME_NOFCS];
-
-    while (rx_count--) {
+uint16_t rmii_recv_frame(uint8_t *buf, uint16_t maxlen) {
+    while (rx_prev_pkt_ptr != rx_curr_pkt_ptr) {
         uint32_t len = rx_pkt_ptr[rx_prev_pkt_ptr].pkt_len;
         uint32_t addr = rx_pkt_ptr[rx_prev_pkt_ptr].pkt_addr;
         rx_prev_pkt_ptr = (rx_prev_pkt_ptr + 1) & RX_NUM_MASK;
@@ -499,10 +580,19 @@ void rmii_poll(void) {
 
         // Remove FCS before delivering
         uint32_t nofcs = len - 4;
-        if (nofcs > RMII_MAX_FRAME_NOFCS) nofcs = RMII_MAX_FRAME_NOFCS;
+        if (nofcs > maxlen) { g_stats.rx_too_long++; continue; }
 
-        ring_copy_rx(frame_buf, addr, nofcs);
+        ring_copy_rx(buf, addr, nofcs);
+        return (uint16_t)nofcs;
+    }
+    return 0;
+}
 
-        if (g_rx_cb) g_rx_cb(frame_buf, (uint16_t)nofcs);
+void rmii_poll(void) {
+    static uint8_t frame_buf[RMII_MAX_FRAME_NOFCS];
+    uint16_t len;
+
+    while ((len = rmii_recv_frame(frame_buf, sizeof(frame_buf))) != 0) {
+        if (g_rx_cb) g_rx_cb(frame_buf, len);
     }
 }
