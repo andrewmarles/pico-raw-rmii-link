@@ -562,6 +562,40 @@ bool rmii_send_frame(const uint8_t *frame_no_fcs, uint16_t len_no_fcs) {
     return true;
 }
 
+bool rmii_set_rx_sample_delay(uint8_t delay) {
+    if (g_cfg.rx_mode != RMII_RX_OVERSAMPLED) return false;
+    if (delay > 31) delay = 31;
+    g_cfg.rx_sample_delay = delay;
+    uint16_t instr = (uint16_t)((rx_os_instr[RX_OS_IDX_WAIT_SFD] & ~0x1F00u) | ((uint32_t)delay << 8));
+    rx_os_instr[RX_OS_IDX_WAIT_SFD] = instr;
+    // Not a jump, so no relocation needed
+    g_cfg.pio->instr_mem[rx_sm_offset + RX_OS_IDX_WAIT_SFD] = instr;
+    return true;
+}
+
+bool rmii_set_refclk_phase(uint8_t phase) {
+    if (g_cfg.refclk_mode != RMII_REFCLK_PIO) return false;
+    phase &= 3u;
+
+    // Let queued TX frames finish
+    while (dma_channel_is_busy(tx_dma_chan) || dma_channel_is_busy(ipg_dma_chan)) {
+        tight_loop_contents();
+    }
+    while (!pio_sm_is_tx_fifo_empty(g_cfg.pio, g_cfg.sm_tx)) {
+        tight_loop_contents();
+    }
+    busy_wait_us_32(2);   // last byte + IPG out of the TX SM
+
+    uint32_t mask = (1u << g_cfg.sm_tx) | (1u << g_cfg.sm_refclk);
+    pio_set_sm_mask_enabled(g_cfg.pio, mask, false);
+    pio_sm_exec(g_cfg.pio, g_cfg.sm_refclk, pio_encode_jmp(refclk_sm_offset + phase));
+    pio_sm_exec(g_cfg.pio, g_cfg.sm_tx, pio_encode_jmp(tx_sm_offset));
+    pio_restart_sm_mask(g_cfg.pio, mask);
+    pio_enable_sm_mask_in_sync(g_cfg.pio, mask);
+    g_cfg.refclk_phase = phase;
+    return true;
+}
+
 uint16_t rmii_recv_frame(uint8_t *buf, uint16_t maxlen) {
     while (rx_prev_pkt_ptr != rx_curr_pkt_ptr) {
         uint32_t len = rx_pkt_ptr[rx_prev_pkt_ptr].pkt_len;

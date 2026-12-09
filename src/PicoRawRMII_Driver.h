@@ -73,6 +73,18 @@ void rmii_poll(void);
  */
 uint16_t rmii_recv_frame(uint8_t *buf, uint16_t maxlen);
 
+/**
+ * Bring-up timing knobs, usable after init (for loopback phase sweeps).
+ * rmii_set_rx_sample_delay: RMII_RX_OVERSAMPLED only. Rewrites one PIO
+ *   instruction; takes effect from the next frame.
+ * rmii_set_refclk_phase: RMII_REFCLK_PIO only. Waits for TX to go idle, then
+ *   stops REF_CLK and TX for a few cycles and restarts them in lock-step at
+ *   the new phase. The PHY sees a short clock gap; check the link afterwards.
+ * Both return false if the mode does not support it.
+ */
+bool rmii_set_rx_sample_delay(uint8_t delay);
+bool rmii_set_refclk_phase(uint8_t phase);
+
 void rmii_set_rx_callback(rmii_rx_cb_t cb);
 void rmii_get_mac(uint8_t mac[6]);
 void rmii_get_stats(rmii_stats_t *out);
