@@ -72,6 +72,17 @@ void loop() {
 ### Low-Level C API
 The original C functions are still available from `PicoRawRMII_Driver.h` if you prefer to integrate the driver in C or another runtime. Use `rmii_get_default_config()` and `rmii_init_with_config()` to override pins, automatic stdio init, or the boosted system clock.
 
+## Additions in this fork (uFlexiCAT)
+These keep the original defaults, so existing sketches behave as before.
+
+- **PIO-generated REF_CLK** (`cfg.refclk_mode = RMII_REFCLK_PIO`): drives the 50 MHz RMII clock from a PIO state machine on any pin, for boards where REF_CLK is not on a GPOUT pin. Needs sysclk = 200 MHz. The clock starts in lock-step with the TX state machine, and `cfg.refclk_phase` (0–3) shifts it by 5 ns steps against the TX data, so you can centre TXD/TX_EN on the REF_CLK rising edge.
+- **Oversampled RX** (`cfg.rx_mode = RMII_RX_OVERSAMPLED`): the RX state machine runs at full sysclk (N = sysclk / 50 MHz cycles per RMII clock) and `cfg.rx_sample_delay` moves the sample point in 1-sysclk steps (5 ns at 200 MHz). Sweep it in PHY loopback and pick the middle of the passing window.
+- **Poll-style receive** `rmii_recv_frame(buf, maxlen)`: returns one good frame at a time, for stacks such as SOEM that pull frames rather than take callbacks.
+- **Runtime timing knobs** `rmii_set_rx_sample_delay()` / `rmii_set_refclk_phase()`: change the sample point or REF_CLK phase without re-initialising, for loopback sweeps.
+- **PHY reset sequencing**: nRST is held low until REF_CLK runs, for `cfg.phy_reset_us` (min 100 µs).
+- **MDIO** (`PicoRawRMII_MDIO.h`): bit-banged clause 22 read/write plus LAN8720A register names, for loopback (BMCR bit 14) and link checks.
+- **CMake library**: `include(pico_rmii_link.cmake)` then link `pico_rmii_link`.
+
 ## Customising the Build
 - The `.pio.h` files in `src/` are pre-generated so the Arduino build does not need `pioasm`. If you change the `.pio` sources, regenerate the headers with the Pico SDK `pioasm` tool and replace the versions in `src/`.
 - By default the driver raises the core voltage to 1.2 V and overclocks the RP2040 to 300 MHz for better RMII timing margins. Set `cfg.init_sys_clock = false` if you want to keep the board’s existing clock configuration.

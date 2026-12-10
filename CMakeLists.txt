@@ -35,19 +35,17 @@ pico_sdk_init()
 
 # Add executable. Default name is the project name, version 0.1
 
+include(${CMAKE_CURRENT_LIST_DIR}/pico_rmii_link.cmake)
+
 add_executable(pico-rmii-raw-nowip
     pico-rmii-raw-nowip.c
-    src/PicoRawRMII_Driver.c
     src/PicoRawRMII.cpp
 )
 
 pico_set_program_name(pico-rmii-raw-nowip "pico-rmii-raw-nowip")
 pico_set_program_version(pico-rmii-raw-nowip "0.1")
 
-# Generate PIO header
-#pico_generate_pio_header(pico-rmii-raw-nowip ${CMAKE_CURRENT_LIST_DIR}/blink.pio)
-pico_generate_pio_header(pico-rmii-raw-nowip ${CMAKE_CURRENT_LIST_DIR}/rmii_ethernet_phy_rx.pio)
-pico_generate_pio_header(pico-rmii-raw-nowip  ${CMAKE_CURRENT_LIST_DIR}/rmii_ethernet_phy_tx.pio)
+# PIO headers are pre-generated in src/ (see pico_rmii_link.cmake)
 
 # Modify the below lines to enable/disable output over UART/USB
 pico_enable_stdio_uart(pico-rmii-raw-nowip 0)
@@ -55,6 +53,7 @@ pico_enable_stdio_usb(pico-rmii-raw-nowip 1)
 
 # Add the standard library to the build
 target_link_libraries(pico-rmii-raw-nowip
+    pico_rmii_link
     pico_stdlib
     pico_multicore
     hardware_pio
