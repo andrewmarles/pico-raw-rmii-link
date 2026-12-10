@@ -20,7 +20,7 @@
 // ------------------------- //
 
 #define rmii_ethernet_phy_rx_data_wrap_target 0
-#define rmii_ethernet_phy_rx_data_wrap 4
+#define rmii_ethernet_phy_rx_data_wrap 5
 #define rmii_ethernet_phy_rx_data_pio_version 1
 
 static const uint16_t rmii_ethernet_phy_rx_data_program_instructions[] = {
@@ -30,13 +30,14 @@ static const uint16_t rmii_ethernet_phy_rx_data_program_instructions[] = {
     0x4002, //  2: in     pins, 2
     0x00c2, //  3: jmp    pin, 2
     0xc000, //  4: irq    nowait 0
+    0xa0c3, //  5: mov    isr, null
             //     .wrap
 };
 
 #if !PICO_NO_HARDWARE
 static const struct pio_program rmii_ethernet_phy_rx_data_program = {
     .instructions = rmii_ethernet_phy_rx_data_program_instructions,
-    .length = 5,
+    .length = 6,
     .origin = -1,
     .pio_version = rmii_ethernet_phy_rx_data_pio_version,
 #if PICO_PIO_VERSION > 0
@@ -56,7 +57,7 @@ static inline pio_sm_config rmii_ethernet_phy_rx_data_program_get_default_config
 // ---------------------------- //
 
 #define rmii_ethernet_phy_rx_data_os_wrap_target 0
-#define rmii_ethernet_phy_rx_data_os_wrap 4
+#define rmii_ethernet_phy_rx_data_os_wrap 5
 #define rmii_ethernet_phy_rx_data_os_pio_version 1
 
 static const uint16_t rmii_ethernet_phy_rx_data_os_program_instructions[] = {
@@ -66,13 +67,14 @@ static const uint16_t rmii_ethernet_phy_rx_data_os_program_instructions[] = {
     0x4002, //  2: in     pins, 2
     0x00c2, //  3: jmp    pin, 2
     0xc000, //  4: irq    nowait 0
+    0xa0c3, //  5: mov    isr, null
             //     .wrap
 };
 
 #if !PICO_NO_HARDWARE
 static const struct pio_program rmii_ethernet_phy_rx_data_os_program = {
     .instructions = rmii_ethernet_phy_rx_data_os_program_instructions,
-    .length = 5,
+    .length = 6,
     .origin = -1,
     .pio_version = rmii_ethernet_phy_rx_data_os_pio_version,
 #if PICO_PIO_VERSION > 0

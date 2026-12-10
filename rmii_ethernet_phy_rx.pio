@@ -36,6 +36,7 @@ sample:
     in pins, 2        ; accumulate di-bits
     jmp PIN, sample   ; as long as CRS_DV is asserted
     irq set 0         ; Signal end of active packet
+    mov isr, null     ; drop leftover dibits so the next frame starts byte-aligned
 .wrap
 
 
@@ -57,6 +58,7 @@ os_sample:
     in pins, 2   [0]  ; accumulate di-bits (delay patched)
     jmp PIN, os_sample [0] ; as long as CRS_DV is asserted (delay patched)
     irq set 0         ; Signal end of active packet
+    mov isr, null     ; drop leftover dibits so the next frame starts byte-aligned
 .wrap
 
 % c-sdk {
