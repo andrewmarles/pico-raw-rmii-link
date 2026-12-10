@@ -133,6 +133,17 @@ void rmii_get_default_config(rmii_ethernet_config_t *cfg) {
     cfg->rx_mode = RMII_RX_LEGACY;
     cfg->rx_sample_delay = 3;
     cfg->phy_reset_us = 25000;
+    cfg->fast_io = false;
+}
+
+static void rmii_pads_setup(void) {
+    if (!g_cfg.fast_io) return;
+    gpio_set_slew_rate(g_cfg.pin_refclk, GPIO_SLEW_RATE_FAST);
+    gpio_set_drive_strength(g_cfg.pin_refclk, GPIO_DRIVE_STRENGTH_12MA);
+    for (uint i = 0; i < 3; i++) {
+        gpio_set_slew_rate(g_cfg.pin_tx_base + i, GPIO_SLEW_RATE_FAST);
+        gpio_set_drive_strength(g_cfg.pin_tx_base + i, GPIO_DRIVE_STRENGTH_8MA);
+    }
 }
 
 static void rmii_apply_config(const rmii_ethernet_config_t *cfg) {
@@ -353,6 +364,7 @@ bool rmii_init_with_config(const rmii_ethernet_config_t *cfg) {
         refclk_sm_offset = pio_add_program(g_cfg.pio, &rmii_ethernet_refclk_program);
         rmii_ethernet_refclk_init(g_cfg.pio, g_cfg.sm_refclk, refclk_sm_offset,
                                   g_cfg.pin_refclk, g_cfg.refclk_phase);
+        rmii_pads_setup();
         // Start REF_CLK and TX together so their phase relation is fixed
         uint32_t mask = (1u << g_cfg.sm_tx) | (1u << g_cfg.sm_refclk);
         pio_set_sm_mask_enabled(g_cfg.pio, mask, false);
@@ -360,6 +372,8 @@ bool rmii_init_with_config(const rmii_ethernet_config_t *cfg) {
         pio_enable_sm_mask_in_sync(g_cfg.pio, mask);
     } else if (!refclk_gpout_start()) {
         return false;
+    } else {
+        rmii_pads_setup();
     }
 
 #if RMII_ETH_HAS_STDIO

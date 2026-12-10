@@ -57,6 +57,8 @@ typedef struct {
     rmii_rx_mode_t rx_mode;
     uint8_t rx_sample_delay; // RMII_RX_OVERSAMPLED only: sysclk cycles after SFD (0..31)
     uint32_t phy_reset_us;   // time nRST is held low with REF_CLK running (min 100 us)
+    bool fast_io;            // REF_CLK 12 mA + fast slew, TXD/TX_EN 8 mA + fast slew
+                             // (pad defaults are 4 mA / slow, too soft for 50 MHz)
 } rmii_ethernet_config_t;
 
 void rmii_get_default_config(rmii_ethernet_config_t *cfg);
