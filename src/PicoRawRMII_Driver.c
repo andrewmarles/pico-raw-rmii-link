@@ -107,7 +107,7 @@ static uint refclk_sm_offset;
 #define RX_OS_IDX_WAIT_SFD 1
 #define RX_OS_IDX_IN       2
 #define RX_OS_IDX_JMP      3
-static uint16_t rx_os_instr[5];
+static uint16_t rx_os_instr[sizeof(rmii_ethernet_phy_rx_data_os_program_instructions) / sizeof(uint16_t)];
 
 // ===== Driver state =====
 static rmii_rx_cb_t g_rx_cb = NULL;
