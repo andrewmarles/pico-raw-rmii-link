@@ -29,10 +29,14 @@ static uint32_t mdio_read_bits(int n) {
     uint32_t v = 0;
     gpio_set_dir(g_mdio, GPIO_IN);
     for (int i = 0; i < n; i++) {
+        // The PHY changes MDIO shortly after a rising MDC edge, and the bit it
+        // puts out there is sampled at the NEXT rising edge (IEEE 802.3 22.3.4).
+        // MDC has been low for a half period here, so sample now, then clock.
+        // (Sampling after the rising edge reads one bit late: values come back
+        // shifted left by one with a 1 from the idle line in bit 0.)
+        v = (v << 1) | (gpio_get(g_mdio) ? 1u : 0u);
         gpio_put(g_mdc, 1);
         mdc_half();
-        // PHY drives MDIO after the rising edge; sample before falling edge
-        v = (v << 1) | (gpio_get(g_mdio) ? 1u : 0u);
         gpio_put(g_mdc, 0);
         mdc_half();
     }
