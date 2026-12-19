@@ -56,8 +56,8 @@ static inline void rmii_ethernet_phy_tx_init(PIO pio, uint sm, uint offset, uint
     pio_gpio_init(pio, base_pin + 1);
     pio_gpio_init(pio, base_pin + 2);
 
-    // Set RETCLK pin as input
-    pio_sm_set_pins_with_mask(pio, sm, 1<<retclk_pin, 0<<retclk_pin);
+    // RETCLK is only read (wait 1 pin 0) by this program. Its direction and
+    // value are owned by whoever generates REF_CLK (GPOUT or the refclk SM).
     // Set TX_[0,1,EN] as output
     pio_sm_set_consecutive_pindirs(pio, sm, base_pin, 3, true);
 

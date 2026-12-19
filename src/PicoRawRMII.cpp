@@ -2,16 +2,15 @@
 
 bool PicoRawRMIIClass::begin(const rmii_ethernet_config_t *cfg) {
     if (cfg) {
-        rmii_init_with_config(cfg);
+        return rmii_init_with_config(cfg);
     } else {
         rmii_ethernet_config_t local_cfg;
         rmii_get_default_config(&local_cfg);
 #ifdef ARDUINO
         local_cfg.init_stdio = false;
 #endif
-        rmii_init_with_config(&local_cfg);
+        return rmii_init_with_config(&local_cfg);
     }
-    return true;
 }
 
 void PicoRawRMIIClass::onReceive(rmii_rx_cb_t cb) { rmii_set_rx_callback(cb); }
