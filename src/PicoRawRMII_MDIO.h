@@ -15,6 +15,9 @@ uint16_t rmii_mdio_read(uint8_t phy_addr, uint8_t reg);
 void rmii_mdio_write(uint8_t phy_addr, uint8_t reg, uint16_t value);
 
 // LAN8720A registers used during bring-up
+// Bumped when the bit-bang timing changes (2 = sample before rising MDC)
+#define RMII_MDIO_REV            2
+
 #define RMII_PHY_REG_BMCR        0x00
 #define RMII_PHY_REG_BMSR        0x01
 #define RMII_PHY_REG_ID1         0x02
